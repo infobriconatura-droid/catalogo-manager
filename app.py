@@ -3655,8 +3655,14 @@ def api_generate_catalog_pdf():
         conn.close()
         return jsonify({'error': 'Nessun prodotto trovato'}), 404
 
-    # Usa impaginazione dinamica
-    pages = impagina_dinamico(all_products, conn)
+    # Calcola parametri per impaginazione PDF con bleed
+    # Header visibile: 80px, Footer visibile: 60px
+    # Area utile per contenuto: 3508 - 80 - 60 = 3368px
+    pdf_page_height = 3508 - 80 - 60  # 3368px
+    pdf_margin_top = 80 + 15  # Dopo header + padding
+
+    # Usa impaginazione dinamica con parametri PDF
+    pages = impagina_dinamico(all_products, conn, page_height=pdf_page_height, margin_top=pdf_margin_top)
 
     # Pre-carica TUTTE le varianti per TUTTI i prodotti in UNA SOLA query
     all_prod_ids = [prod['id'] for prod in all_products]
@@ -3677,12 +3683,19 @@ def api_generate_catalog_pdf():
     else:
         varianti_map = {}
 
-    # Dimensioni pagina A4 @ 300dpi
-    PAGE_W = 2480
-    PAGE_H = 3508
-    MARGIN = 60
-    COL_GAP = 40
-    col_w = (PAGE_W - 2 * MARGIN - COL_GAP) // 2
+    # Dimensioni pagina A4 con BLEED per stampa professionale @ 300dpi
+    # A4 = 210x297mm, con bleed 3mm per lato = 216x303mm
+    BLEED = 35  # 3mm @ 300dpi
+    PAGE_W = 2480 + (BLEED * 2)  # 2550px totale
+    PAGE_H = 3508 + (BLEED * 2)  # 3578px totale
+
+    # Margini di sicurezza: 8mm dal bordo di TAGLIO (non dal bleed)
+    MARGIN_SAFE = 94  # ~8mm @ 300dpi
+    MARGIN = BLEED + MARGIN_SAFE  # Margine totale dal bordo pagina
+
+    # Gap tra colonne ridotto per box più grandi
+    COL_GAP = 30  # ~2.5mm
+    col_w = (PAGE_W - 2 * MARGIN - COL_GAP) // 2  # ~1133px per colonna
 
     pages_images = []
 
@@ -3702,35 +3715,58 @@ def api_generate_catalog_pdf():
 
     # Genera tutte le pagine
     for page_num, page_products in enumerate(pages):
-        # Crea pagina A4
+        # Crea pagina con bleed
         page_img = Image.new('RGB', (PAGE_W, PAGE_H), (255, 255, 255))
         draw = ImageDraw.Draw(page_img)
 
-        # === HEADER VERDE ===
-        header_h = 70
+        # === CROCINI DI TAGLIO (crop marks) ===
+        CROP_LEN = 30  # Lunghezza crocini
+        CROP_OFFSET = 10  # Distanza dal taglio
+        crop_color = (0, 0, 0)
+
+        # Angolo top-left
+        draw.line([BLEED - CROP_OFFSET - CROP_LEN, BLEED, BLEED - CROP_OFFSET, BLEED], fill=crop_color, width=1)
+        draw.line([BLEED, BLEED - CROP_OFFSET - CROP_LEN, BLEED, BLEED - CROP_OFFSET], fill=crop_color, width=1)
+
+        # Angolo top-right
+        draw.line([PAGE_W - BLEED + CROP_OFFSET, BLEED, PAGE_W - BLEED + CROP_OFFSET + CROP_LEN, BLEED], fill=crop_color, width=1)
+        draw.line([PAGE_W - BLEED, BLEED - CROP_OFFSET - CROP_LEN, PAGE_W - BLEED, BLEED - CROP_OFFSET], fill=crop_color, width=1)
+
+        # Angolo bottom-left
+        draw.line([BLEED - CROP_OFFSET - CROP_LEN, PAGE_H - BLEED, BLEED - CROP_OFFSET, PAGE_H - BLEED], fill=crop_color, width=1)
+        draw.line([BLEED, PAGE_H - BLEED + CROP_OFFSET, BLEED, PAGE_H - BLEED + CROP_OFFSET + CROP_LEN], fill=crop_color, width=1)
+
+        # Angolo bottom-right
+        draw.line([PAGE_W - BLEED + CROP_OFFSET, PAGE_H - BLEED, PAGE_W - BLEED + CROP_OFFSET + CROP_LEN, PAGE_H - BLEED], fill=crop_color, width=1)
+        draw.line([PAGE_W - BLEED, PAGE_H - BLEED + CROP_OFFSET, PAGE_W - BLEED, PAGE_H - BLEED + CROP_OFFSET + CROP_LEN], fill=crop_color, width=1)
+
+        # === HEADER VERDE (si estende nel bleed) ===
+        header_h = 80 + BLEED  # Include bleed sopra
         draw.rectangle([0, 0, PAGE_W, header_h], fill=GREEN_DARK)
 
-        # Nome categoria (sinistra)
-        draw.text((MARGIN, header_h // 2), categoria.upper(), font=header_font, fill=(255, 255, 255), anchor="lm")
+        # Nome categoria (sinistra) - posizionato rispetto al taglio
+        text_y = BLEED + 40  # Centro dell'header visibile
+        draw.text((MARGIN, text_y), categoria.upper(), font=header_font, fill=(255, 255, 255), anchor="lm")
 
         # Posizioni (destra)
         if page_products:
             pos_min = min(p.get('posizione', 0) for p in page_products if p.get('posizione'))
             pos_max = max(p.get('posizione', 0) for p in page_products if p.get('posizione'))
             pos_text = f"Pos. {pos_min} - {pos_max}" if pos_min != pos_max else f"Pos. {pos_min}"
-            draw.text((PAGE_W - MARGIN, header_h // 2), pos_text, font=header_font, fill=(255, 255, 255), anchor="rm")
+            draw.text((PAGE_W - MARGIN, text_y), pos_text, font=header_font, fill=(255, 255, 255), anchor="rm")
 
-        # === FOOTER ===
-        footer_h = 50
+        # === FOOTER (si estende nel bleed) ===
+        footer_h = 60 + BLEED  # Include bleed sotto
         footer_y = PAGE_H - footer_h
         draw.rectangle([0, footer_y, PAGE_W, PAGE_H], fill=(245, 245, 245))
 
-        # Testo footer
-        draw.text((MARGIN, footer_y + footer_h // 2), "PUGLIESE GROUP - Catalogo 2026", font=footer_font, fill=(100, 100, 100), anchor="lm")
+        # Testo footer - posizionato rispetto al taglio
+        footer_text_y = PAGE_H - BLEED - 30  # Centro del footer visibile
+        draw.text((MARGIN, footer_text_y), "PUGLIESE GROUP - Catalogo 2026", font=footer_font, fill=(100, 100, 100), anchor="lm")
 
         # Numero pagina (destra)
         page_text = f"Pagina {page_num + 1} di {total_pages}"
-        draw.text((PAGE_W - MARGIN, footer_y + footer_h // 2), page_text, font=page_font, fill=GREEN_DARK, anchor="rm")
+        draw.text((PAGE_W - MARGIN, footer_text_y), page_text, font=page_font, fill=GREEN_DARK, anchor="rm")
 
         # Genera e posiziona ogni box
         for prod in page_products:
@@ -3750,7 +3786,8 @@ def api_generate_catalog_pdf():
                     col = prod.get('_col', 0)
                     x = MARGIN + col * (col_w + COL_GAP)
 
-                y = prod.get('_y', MARGIN)
+                # Y: aggiungi offset bleed (le coordinate da impagina_dinamico non lo includono)
+                y = prod.get('_y', MARGIN_SAFE) + BLEED
 
                 if box_scaled:
                     if box_scaled.mode == 'RGBA':
