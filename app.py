@@ -3467,8 +3467,13 @@ def api_catalog_pages_dynamic():
         conn.close()
         return jsonify({'error': 'Nessun prodotto trovato', 'categoria': categoria}), 404
 
-    # Impagina dinamicamente (rispetta colonna_manuale se impostata)
-    pages = impagina_dinamico(prodotti, conn)
+    # Dimensioni coerenti con PDF (header 80px, footer 60px)
+    PAGE_H = 3508
+    page_height = PAGE_H - 80 - 60  # 3368px
+    margin_top = 80 + 15  # 95px
+
+    # Impagina dinamicamente con STESSE dimensioni del PDF
+    pages = impagina_dinamico(prodotti, conn, page_height=page_height, margin_top=margin_top)
 
     conn.close()
 
@@ -3528,18 +3533,24 @@ def api_catalog_page_dynamic(page_num):
         conn.close()
         return jsonify({'error': 'Nessun prodotto trovato'}), 404
 
-    # Impagina dinamicamente (rispetta colonna_manuale se impostata)
-    pages = impagina_dinamico(all_products, conn)
+    # Dimensioni pagina A4 @300dpi - UGUALI AL PDF
+    PAGE_W = 2480
+    PAGE_H = 3508
+    HEADER_H = 80
+    FOOTER_H = 60
+
+    # Area utile per contenuto (stesse dimensioni del PDF!)
+    page_height = PAGE_H - HEADER_H - FOOTER_H  # 3368px
+    margin_top = HEADER_H + 15  # 95px
+
+    # Impagina dinamicamente con STESSE dimensioni del PDF
+    pages = impagina_dinamico(all_products, conn, page_height=page_height, margin_top=margin_top)
 
     if page_num < 1 or page_num > len(pages):
         conn.close()
         return jsonify({'error': 'Pagina non trovata'}), 404
 
     page_products = pages[page_num - 1]
-
-    # Dimensioni pagina A4 @300dpi
-    PAGE_W = 2480
-    PAGE_H = 3508
     MARGIN = 60
     COL_GAP = 40
     col_w = (PAGE_W - 2 * MARGIN - COL_GAP) // 2
