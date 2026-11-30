@@ -486,9 +486,15 @@ def init_db():
     except:
         pass
 
-    # Campo colonna_manuale per override impaginazione automatica (0=sinistra, 1=destra, NULL=auto)
+    # Campo colonna_manuale per preferenza colonna (0=sinistra, 1=destra, NULL=auto)
     try:
         c.execute('ALTER TABLE posizioni ADD COLUMN colonna_manuale INTEGER')
+    except:
+        pass
+
+    # Campo forza_nuova_pagina per forzare inizio nuova pagina
+    try:
+        c.execute('ALTER TABLE posizioni ADD COLUMN forza_nuova_pagina INTEGER DEFAULT 0')
     except:
         pass
 
@@ -2290,6 +2296,65 @@ def api_reset_columns():
     })
 
 
+@app.route('/api/posizioni/set-newpage', methods=['POST'])
+def api_set_newpage():
+    """Imposta/rimuove il flag forza_nuova_pagina per un prodotto"""
+    data = request.json
+    codice = data.get('codice')
+    forza = data.get('forza', True)  # True = forza nuova pagina, False = rimuovi
+
+    if not codice:
+        return jsonify({'error': 'Codice richiesto'}), 400
+
+    conn = get_db()
+    c = conn.cursor()
+
+    c.execute('SELECT codice FROM posizioni WHERE codice = ?', (codice,))
+    if not c.fetchone():
+        conn.close()
+        return jsonify({'error': 'Prodotto non trovato nelle posizioni'}), 404
+
+    c.execute('UPDATE posizioni SET forza_nuova_pagina = ? WHERE codice = ?',
+              (1 if forza else 0, codice))
+
+    conn.commit()
+    conn.close()
+
+    return jsonify({
+        'success': True,
+        'codice': codice,
+        'forza_nuova_pagina': forza,
+        'message': f"{'Forza' if forza else 'Rimuovi'} nuova pagina per {codice}"
+    })
+
+
+@app.route('/api/posizioni/reset-all', methods=['POST'])
+def api_reset_all_layout():
+    """Resetta TUTTI i layout manuali (colonne + nuove pagine) per una categoria"""
+    data = request.json
+    categoria = data.get('categoria')
+
+    if not categoria:
+        return jsonify({'error': 'Categoria richiesta'}), 400
+
+    conn = get_db()
+    c = conn.cursor()
+
+    c.execute('''UPDATE posizioni
+                 SET colonna_manuale = NULL, forza_nuova_pagina = 0
+                 WHERE categoria = ?''', (categoria,))
+    updated = c.rowcount
+
+    conn.commit()
+    conn.close()
+
+    return jsonify({
+        'success': True,
+        'categoria': categoria,
+        'reset': updated
+    })
+
+
 @app.route('/api/variante/<codice>/toggle_stampa', methods=['POST'])
 def api_toggle_stampa(codice):
     """Toggle flag escludi_stampa per una variante"""
@@ -3120,55 +3185,22 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
     while i < len(prod_heights):
         prod, box_h, num_var = prod_heights[i]
 
-        # Verifica se c'è una colonna manuale impostata
+        # Verifica se deve forzare una nuova pagina
+        forza_nuova_pag = prod.get('forza_nuova_pagina', 0)
+        if forza_nuova_pag and current_page:
+            pages.append(current_page)
+            current_page = []
+            col1_y = margin_top
+            col2_y = margin_top
+
+        # Preferenza colonna (soft - non forza cambio pagina)
         manual_col = prod.get('colonna_manuale')
 
-        # Scegli la colonna con PIÙ SPAZIO DISPONIBILE (bilanciamento)
-        # Se sono uguali, usa la sinistra (ordine lettura)
+        # Verifica spazio disponibile
         fits_col0 = col1_y + box_h <= page_height
         fits_col1 = col2_y + box_h <= page_height
 
-        if manual_col is not None:
-            # Colonna manuale impostata - usa quella se c'è spazio
-            if manual_col == 0 and fits_col0:
-                chosen_col = 0
-            elif manual_col == 1 and fits_col1:
-                chosen_col = 1
-            elif manual_col == 0 and fits_col1:
-                # Colonna 0 piena ma 1 ha spazio - va a nuova pagina per rispettare l'override
-                if current_page:
-                    pages.append(current_page)
-                current_page = []
-                col1_y = margin_top
-                col2_y = margin_top
-                continue
-            elif manual_col == 1 and fits_col0:
-                # Colonna 1 piena ma 0 ha spazio - va a nuova pagina
-                if current_page:
-                    pages.append(current_page)
-                current_page = []
-                col1_y = margin_top
-                col2_y = margin_top
-                continue
-            else:
-                # Nessuna colonna ha spazio - nuova pagina
-                if current_page:
-                    pages.append(current_page)
-                current_page = []
-                col1_y = margin_top
-                col2_y = margin_top
-                continue
-        elif fits_col0 and fits_col1:
-            # Entrambe hanno spazio - scegli quella con più spazio (y più basso)
-            if col1_y <= col2_y:
-                chosen_col = 0
-            else:
-                chosen_col = 1
-        elif fits_col0:
-            chosen_col = 0
-        elif fits_col1:
-            chosen_col = 1
-        else:
+        if not fits_col0 and not fits_col1:
             # Nessuna colonna ha spazio - nuova pagina
             if current_page:
                 pages.append(current_page)
@@ -3176,6 +3208,28 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
             col1_y = margin_top
             col2_y = margin_top
             continue  # Riprova con la nuova pagina
+
+        # Determina colonna (preferenza manuale se possibile, altrimenti bilanciamento)
+        if manual_col == 0 and fits_col0:
+            chosen_col = 0
+        elif manual_col == 1 and fits_col1:
+            chosen_col = 1
+        elif manual_col == 0 and not fits_col0 and fits_col1:
+            # Preferisce SX ma è piena, usa DX (resta sulla pagina)
+            chosen_col = 1
+        elif manual_col == 1 and not fits_col1 and fits_col0:
+            # Preferisce DX ma è piena, usa SX (resta sulla pagina)
+            chosen_col = 0
+        elif fits_col0 and fits_col1:
+            # Entrambe hanno spazio - scegli quella con più spazio
+            if col1_y <= col2_y:
+                chosen_col = 0
+            else:
+                chosen_col = 1
+        elif fits_col0:
+            chosen_col = 0
+        else:
+            chosen_col = 1
 
         # Posiziona il prodotto nella colonna scelta
         if chosen_col == 0:
@@ -3244,9 +3298,9 @@ def api_catalog_pages_dynamic():
     conn = get_db()
     c = conn.cursor()
 
-    # Prendi prodotti ordinati per posizione (con colonna_manuale)
+    # Prendi prodotti ordinati per posizione (con layout manuale)
     c.execute('''
-        SELECT p.*, pos.posizione, pos.categoria, pos.colonna_manuale
+        SELECT p.*, pos.posizione, pos.categoria, pos.colonna_manuale, pos.forza_nuova_pagina
         FROM prodotti p
         INNER JOIN posizioni pos ON p.codice_principale = pos.codice
         WHERE pos.categoria = ?
@@ -3279,7 +3333,8 @@ def api_catalog_pages_dynamic():
                 'y': p.get('_y', 0),
                 'height': p.get('_h', 500),
                 'num_varianti': p.get('_num_var', 1),
-                'colonna_manuale': p.get('colonna_manuale')  # null=auto, 0=SX, 1=DX
+                'colonna_manuale': p.get('colonna_manuale'),  # null=auto, 0=SX, 1=DX
+                'forza_nuova_pagina': p.get('forza_nuova_pagina', 0)  # 1=forza nuova pagina
             } for p in page_prods]
         })
 
@@ -3304,9 +3359,9 @@ def api_catalog_page_dynamic(page_num):
     conn = get_db()
     c = conn.cursor()
 
-    # Prendi prodotti ordinati per posizione (con colonna_manuale per override)
+    # Prendi prodotti ordinati per posizione (con layout manuale)
     c.execute('''
-        SELECT p.*, pos.posizione, pos.colonna_manuale
+        SELECT p.*, pos.posizione, pos.colonna_manuale, pos.forza_nuova_pagina
         FROM prodotti p
         INNER JOIN posizioni pos ON p.codice_principale = pos.codice
         WHERE pos.categoria = ?

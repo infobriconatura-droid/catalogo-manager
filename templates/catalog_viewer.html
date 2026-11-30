@@ -379,6 +379,14 @@
             border: 2px solid #f59e0b !important;
         }
 
+        .product-box.new-page {
+            border: 2px solid #3b82f6 !important;
+        }
+
+        .product-box.manual-col.new-page {
+            border: 2px solid #8b5cf6 !important;
+        }
+
         .manual-indicator {
             position: absolute;
             top: 5px;
@@ -392,12 +400,34 @@
             display: none;
         }
 
-        .reposition-mode .manual-indicator {
+        .newpage-indicator {
+            position: absolute;
+            top: 5px;
+            left: 50px;
+            background: #3b82f6;
+            color: white;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 10px;
+            font-weight: bold;
+            display: none;
+        }
+
+        .reposition-mode .manual-indicator,
+        .reposition-mode .newpage-indicator {
             display: block;
         }
 
         .product-box:not(.manual-col) .manual-indicator {
             display: none !important;
+        }
+
+        .product-box:not(.new-page) .newpage-indicator {
+            display: none !important;
+        }
+
+        .reposition-btn.newpage {
+            background: #3b82f6;
         }
     </style>
 </head>
@@ -673,21 +703,28 @@
                 // Carica ogni box prodotto
                 for (const prod of products) {
                     const box = document.createElement('div');
-                    box.className = 'product-box' + (prod.colonna_manuale !== null ? ' manual-col' : '');
+                    let boxClass = 'product-box';
+                    if (prod.colonna_manuale !== null) boxClass += ' manual-col';
+                    if (prod.forza_nuova_pagina === 1) boxClass += ' new-page';
+                    box.className = boxClass;
                     box.dataset.id = prod.id;
                     box.dataset.codice = prod.codice_principale;
                     box.dataset.col = prod.col;
                     box.dataset.manualCol = prod.colonna_manuale;
+                    box.dataset.newPage = prod.forza_nuova_pagina;
 
                     // Controlli riposizionamento
                     const manualLabel = prod.colonna_manuale === 0 ? '⬅️ SX' : (prod.colonna_manuale === 1 ? '➡️ DX' : '');
+                    const isNewPage = prod.forza_nuova_pagina === 1;
                     const repositionHtml = `
                         <div class="reposition-controls">
-                            <button class="reposition-btn" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', 0)" title="Sposta a sinistra">⬅️</button>
-                            <button class="reposition-btn reset" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', null)" title="Reset auto">↩️</button>
-                            <button class="reposition-btn" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', 1)" title="Sposta a destra">➡️</button>
+                            <button class="reposition-btn" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', 0)" title="Preferenza colonna SX">⬅️</button>
+                            <button class="reposition-btn reset" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', null)" title="Reset colonna">↩️</button>
+                            <button class="reposition-btn" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', 1)" title="Preferenza colonna DX">➡️</button>
+                            <button class="reposition-btn newpage ${isNewPage ? 'active' : ''}" onclick="event.stopPropagation(); toggleNewPage('${prod.codice_principale}', ${!isNewPage})" title="${isNewPage ? 'Rimuovi nuova pagina' : 'Forza nuova pagina'}">📄</button>
                         </div>
                         <div class="manual-indicator">${manualLabel}</div>
+                        <div class="newpage-indicator">📄 NUOVA PAG</div>
                     `;
 
                     // Carica immagine box
@@ -831,14 +868,45 @@
             }
         }
 
+        async function toggleNewPage(codice, forza) {
+            const savedPage = currentPage;
+            try {
+                const res = await fetch('/api/posizioni/set-newpage', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        codice: codice,
+                        forza: forza
+                    })
+                });
+
+                const data = await res.json();
+
+                if (data.success) {
+                    showToast(data.message);
+                    await loadCatalog();
+                    const targetPage = Math.min(savedPage, totalPages);
+                    await loadPageContent(targetPage);
+                    if (repositionMode) {
+                        const grid = document.querySelector('.products-grid');
+                        if (grid) grid.classList.add('reposition-mode');
+                    }
+                } else {
+                    showToast(data.error || 'Errore', true);
+                }
+            } catch (err) {
+                showToast('Errore: ' + err.message, true);
+            }
+        }
+
         async function resetAllColumns() {
-            if (!confirm(`Vuoi resettare tutte le colonne manuali per "${categoria}"?`)) {
+            if (!confirm(`Vuoi resettare TUTTI i layout manuali (colonne + nuove pagine) per "${categoria}"?`)) {
                 return;
             }
 
-            const savedPage = currentPage; // Salva pagina corrente
+            const savedPage = currentPage;
             try {
-                const res = await fetch('/api/posizioni/reset-columns', {
+                const res = await fetch('/api/posizioni/reset-all', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ categoria: categoria })
@@ -847,10 +915,8 @@
                 const data = await res.json();
 
                 if (data.success) {
-                    showToast(`Reset ${data.reset} posizioni manuali`);
-                    // Ricarica
+                    showToast(`Reset ${data.reset} layout manuali`);
                     await loadCatalog();
-                    // Torna alla pagina dove eravamo
                     const targetPage = Math.min(savedPage, totalPages);
                     await loadPageContent(targetPage);
                     if (repositionMode) {
