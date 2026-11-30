@@ -1151,7 +1151,7 @@
         // PDF GENERATION - con pre-generazione box per evitare timeout
         async function pregenerateBoxes(cat, onProgress) {
             let start = 0;
-            const batchSize = 30;
+            const batchSize = 10;  // Ridotto per evitare timeout
             let total = 0;
 
             while (true) {
