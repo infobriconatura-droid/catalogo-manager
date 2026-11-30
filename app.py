@@ -486,6 +486,12 @@ def init_db():
     except:
         pass
 
+    # Campo colonna_manuale per override impaginazione automatica (0=sinistra, 1=destra, NULL=auto)
+    try:
+        c.execute('ALTER TABLE posizioni ADD COLUMN colonna_manuale INTEGER')
+    except:
+        pass
+
     # Indici per velocizzare le query
     try:
         c.execute('CREATE INDEX IF NOT EXISTS idx_varianti_codice ON varianti(codice)')
@@ -2220,6 +2226,70 @@ def api_posizioni_bulk_update():
     })
 
 
+@app.route('/api/posizioni/set-column', methods=['POST'])
+def api_set_column():
+    """Imposta la colonna manuale per un prodotto (0=sinistra, 1=destra, null=auto)"""
+    data = request.json
+    codice = data.get('codice')
+    colonna = data.get('colonna')  # 0, 1, o null per reset
+    categoria = data.get('categoria')
+
+    if not codice:
+        return jsonify({'error': 'Codice richiesto'}), 400
+
+    conn = get_db()
+    c = conn.cursor()
+
+    # Verifica che il prodotto esista nella tabella posizioni
+    c.execute('SELECT codice, posizione, categoria FROM posizioni WHERE codice = ?', (codice,))
+    row = c.fetchone()
+
+    if not row:
+        conn.close()
+        return jsonify({'error': 'Prodotto non trovato nelle posizioni'}), 404
+
+    # Aggiorna colonna_manuale
+    if colonna is None:
+        c.execute('UPDATE posizioni SET colonna_manuale = NULL WHERE codice = ?', (codice,))
+    else:
+        c.execute('UPDATE posizioni SET colonna_manuale = ? WHERE codice = ?', (int(colonna), codice))
+
+    conn.commit()
+    conn.close()
+
+    return jsonify({
+        'success': True,
+        'codice': codice,
+        'colonna_manuale': colonna,
+        'message': f"Colonna {'AUTO' if colonna is None else ('SX' if colonna == 0 else 'DX')} impostata per {codice}"
+    })
+
+
+@app.route('/api/posizioni/reset-columns', methods=['POST'])
+def api_reset_columns():
+    """Resetta tutte le colonne manuali per una categoria"""
+    data = request.json
+    categoria = data.get('categoria')
+
+    if not categoria:
+        return jsonify({'error': 'Categoria richiesta'}), 400
+
+    conn = get_db()
+    c = conn.cursor()
+
+    c.execute('UPDATE posizioni SET colonna_manuale = NULL WHERE categoria = ?', (categoria,))
+    updated = c.rowcount
+
+    conn.commit()
+    conn.close()
+
+    return jsonify({
+        'success': True,
+        'categoria': categoria,
+        'reset': updated
+    })
+
+
 @app.route('/api/variante/<codice>/toggle_stampa', methods=['POST'])
 def api_toggle_stampa(codice):
     """Toggle flag escludi_stampa per una variante"""
@@ -3050,12 +3120,45 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
     while i < len(prod_heights):
         prod, box_h, num_var = prod_heights[i]
 
+        # Verifica se c'è una colonna manuale impostata
+        manual_col = prod.get('colonna_manuale')
+
         # Scegli la colonna con PIÙ SPAZIO DISPONIBILE (bilanciamento)
         # Se sono uguali, usa la sinistra (ordine lettura)
         fits_col0 = col1_y + box_h <= page_height
         fits_col1 = col2_y + box_h <= page_height
 
-        if fits_col0 and fits_col1:
+        if manual_col is not None:
+            # Colonna manuale impostata - usa quella se c'è spazio
+            if manual_col == 0 and fits_col0:
+                chosen_col = 0
+            elif manual_col == 1 and fits_col1:
+                chosen_col = 1
+            elif manual_col == 0 and fits_col1:
+                # Colonna 0 piena ma 1 ha spazio - va a nuova pagina per rispettare l'override
+                if current_page:
+                    pages.append(current_page)
+                current_page = []
+                col1_y = margin_top
+                col2_y = margin_top
+                continue
+            elif manual_col == 1 and fits_col0:
+                # Colonna 1 piena ma 0 ha spazio - va a nuova pagina
+                if current_page:
+                    pages.append(current_page)
+                current_page = []
+                col1_y = margin_top
+                col2_y = margin_top
+                continue
+            else:
+                # Nessuna colonna ha spazio - nuova pagina
+                if current_page:
+                    pages.append(current_page)
+                current_page = []
+                col1_y = margin_top
+                col2_y = margin_top
+                continue
+        elif fits_col0 and fits_col1:
             # Entrambe hanno spazio - scegli quella con più spazio (y più basso)
             if col1_y <= col2_y:
                 chosen_col = 0
@@ -3141,9 +3244,9 @@ def api_catalog_pages_dynamic():
     conn = get_db()
     c = conn.cursor()
 
-    # Prendi prodotti ordinati per posizione
+    # Prendi prodotti ordinati per posizione (con colonna_manuale)
     c.execute('''
-        SELECT p.*, pos.posizione, pos.categoria
+        SELECT p.*, pos.posizione, pos.categoria, pos.colonna_manuale
         FROM prodotti p
         INNER JOIN posizioni pos ON p.codice_principale = pos.codice
         WHERE pos.categoria = ?
@@ -3156,7 +3259,7 @@ def api_catalog_pages_dynamic():
         conn.close()
         return jsonify({'error': 'Nessun prodotto trovato', 'categoria': categoria}), 404
 
-    # Impagina dinamicamente
+    # Impagina dinamicamente (rispetta colonna_manuale se impostata)
     pages = impagina_dinamico(prodotti, conn)
 
     conn.close()
@@ -3175,7 +3278,8 @@ def api_catalog_pages_dynamic():
                 'col': p.get('_col', 0),
                 'y': p.get('_y', 0),
                 'height': p.get('_h', 500),
-                'num_varianti': p.get('_num_var', 1)
+                'num_varianti': p.get('_num_var', 1),
+                'colonna_manuale': p.get('colonna_manuale')  # null=auto, 0=SX, 1=DX
             } for p in page_prods]
         })
 
@@ -3200,9 +3304,9 @@ def api_catalog_page_dynamic(page_num):
     conn = get_db()
     c = conn.cursor()
 
-    # Prendi prodotti ordinati per posizione
+    # Prendi prodotti ordinati per posizione (con colonna_manuale per override)
     c.execute('''
-        SELECT p.*, pos.posizione
+        SELECT p.*, pos.posizione, pos.colonna_manuale
         FROM prodotti p
         INNER JOIN posizioni pos ON p.codice_principale = pos.codice
         WHERE pos.categoria = ?
@@ -3215,7 +3319,7 @@ def api_catalog_page_dynamic(page_num):
         conn.close()
         return jsonify({'error': 'Nessun prodotto trovato'}), 404
 
-    # Impagina dinamicamente
+    # Impagina dinamicamente (rispetta colonna_manuale se impostata)
     pages = impagina_dinamico(all_products, conn)
 
     if page_num < 1 or page_num > len(pages):

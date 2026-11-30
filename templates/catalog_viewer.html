@@ -332,6 +332,73 @@
             font-size: 0.75rem;
             margin: 0 2px;
         }
+
+        /* REPOSITION MODE */
+        .reposition-controls {
+            position: absolute;
+            top: 5px;
+            right: 5px;
+            display: none;
+            gap: 4px;
+            z-index: 10;
+        }
+
+        .reposition-mode .reposition-controls {
+            display: flex;
+        }
+
+        .reposition-btn {
+            background: rgba(45, 106, 79, 0.9);
+            color: white;
+            border: none;
+            border-radius: 4px;
+            width: 28px;
+            height: 28px;
+            cursor: pointer;
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s;
+        }
+
+        .reposition-btn:hover {
+            background: var(--accent-light);
+            transform: scale(1.1);
+        }
+
+        .reposition-btn.active {
+            background: #f59e0b;
+        }
+
+        .reposition-btn.reset {
+            background: #ef4444;
+        }
+
+        .product-box.manual-col {
+            border: 2px solid #f59e0b !important;
+        }
+
+        .manual-indicator {
+            position: absolute;
+            top: 5px;
+            left: 5px;
+            background: #f59e0b;
+            color: white;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 10px;
+            font-weight: bold;
+            display: none;
+        }
+
+        .reposition-mode .manual-indicator {
+            display: block;
+        }
+
+        .product-box:not(.manual-col) .manual-indicator {
+            display: none !important;
+        }
     </style>
 </head>
 <body>
@@ -378,6 +445,8 @@
                 </div>
 
                 <div class="toolbar-group">
+                    <button class="btn" onclick="toggleRepositionMode()" id="repositionBtn" title="Modalità riposizionamento">🔀 Sposta Box</button>
+                    <button class="btn" onclick="resetAllColumns()" id="resetColsBtn" title="Reset tutte le colonne manuali" style="display:none;">↩️ Reset</button>
                     <button class="btn" onclick="generatePDF()" id="pdfBtn">📄 Genera PDF</button>
                 </div>
             </div>
@@ -419,6 +488,7 @@
         let categoria = '';
         let pagesData = [];
         let productPositions = []; // Per click detection
+        let repositionMode = false; // Modalità riposizionamento attiva
 
         const DYNAMIC_LAYOUT = true;  // Usa impaginazione dinamica
         const ZOOM_STEP = 0.1;
@@ -602,9 +672,22 @@
                 // Carica ogni box prodotto
                 for (const prod of products) {
                     const box = document.createElement('div');
-                    box.className = 'product-box';
+                    box.className = 'product-box' + (prod.colonna_manuale !== null ? ' manual-col' : '');
                     box.dataset.id = prod.id;
                     box.dataset.codice = prod.codice_principale;
+                    box.dataset.col = prod.col;
+                    box.dataset.manualCol = prod.colonna_manuale;
+
+                    // Controlli riposizionamento
+                    const manualLabel = prod.colonna_manuale === 0 ? '⬅️ SX' : (prod.colonna_manuale === 1 ? '➡️ DX' : '');
+                    const repositionHtml = `
+                        <div class="reposition-controls">
+                            <button class="reposition-btn" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', 0)" title="Sposta a sinistra">⬅️</button>
+                            <button class="reposition-btn reset" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', null)" title="Reset auto">↩️</button>
+                            <button class="reposition-btn" onclick="event.stopPropagation(); moveBox('${prod.codice_principale}', 1)" title="Sposta a destra">➡️</button>
+                        </div>
+                        <div class="manual-indicator">${manualLabel}</div>
+                    `;
 
                     // Carica immagine box
                     try {
@@ -612,6 +695,7 @@
                         const boxData = await boxRes.json();
 
                         box.innerHTML = `
+                            ${repositionHtml}
                             <img src="${boxData.image}" alt="${prod.titolo}">
                             <div class="edit-overlay">
                                 <span>✏️ Modifica ${prod.codice_principale}</span>
@@ -619,6 +703,7 @@
                         `;
                     } catch (err) {
                         box.innerHTML = `
+                            ${repositionHtml}
                             <div style="padding:40px; text-align:center; background:#f5f5f5;">
                                 <strong>${prod.codice_principale}</strong><br>
                                 ${prod.titolo}
@@ -629,8 +714,12 @@
                         `;
                     }
 
-                    // Click per modificare
-                    box.onclick = () => openProductEditor(prod.id, prod.codice_principale);
+                    // Click per modificare (solo se non in reposition mode)
+                    box.onclick = (e) => {
+                        if (!repositionMode) {
+                            openProductEditor(prod.id, prod.codice_principale);
+                        }
+                    };
 
                     grid.appendChild(box);
                 }
@@ -682,6 +771,91 @@
             // Usa il codice_principale, non l'ID numerico
             window.open(`/?edit=${codice}`, '_blank');
             showToast(`Apertura prodotto ${codice}...`);
+        }
+
+        // REPOSITION MODE
+        function toggleRepositionMode() {
+            repositionMode = !repositionMode;
+            const btn = document.getElementById('repositionBtn');
+            const resetBtn = document.getElementById('resetColsBtn');
+            const grid = document.querySelector('.products-grid');
+
+            if (repositionMode) {
+                btn.classList.add('active');
+                btn.textContent = '✅ Fine';
+                resetBtn.style.display = 'inline-flex';
+                if (grid) grid.classList.add('reposition-mode');
+                showToast('Modalità riposizionamento attiva - clicca le frecce per spostare i box');
+            } else {
+                btn.classList.remove('active');
+                btn.textContent = '🔀 Sposta Box';
+                resetBtn.style.display = 'none';
+                if (grid) grid.classList.remove('reposition-mode');
+                showToast('Modalità riposizionamento disattivata');
+            }
+        }
+
+        async function moveBox(codice, colonna) {
+            try {
+                const res = await fetch('/api/posizioni/set-column', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        codice: codice,
+                        colonna: colonna,
+                        categoria: categoria
+                    })
+                });
+
+                const data = await res.json();
+
+                if (data.success) {
+                    showToast(data.message);
+                    // Ricarica la pagina per vedere l'effetto
+                    await loadCatalog();
+                    await loadPageContent(currentPage);
+                    // Riattiva la modalità reposition
+                    if (repositionMode) {
+                        const grid = document.querySelector('.products-grid');
+                        if (grid) grid.classList.add('reposition-mode');
+                    }
+                } else {
+                    showToast(data.error || 'Errore', true);
+                }
+            } catch (err) {
+                showToast('Errore: ' + err.message, true);
+            }
+        }
+
+        async function resetAllColumns() {
+            if (!confirm(`Vuoi resettare tutte le colonne manuali per "${categoria}"?`)) {
+                return;
+            }
+
+            try {
+                const res = await fetch('/api/posizioni/reset-columns', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ categoria: categoria })
+                });
+
+                const data = await res.json();
+
+                if (data.success) {
+                    showToast(`Reset ${data.reset} posizioni manuali`);
+                    // Ricarica
+                    await loadCatalog();
+                    await loadPageContent(currentPage);
+                    if (repositionMode) {
+                        const grid = document.querySelector('.products-grid');
+                        if (grid) grid.classList.add('reposition-mode');
+                    }
+                } else {
+                    showToast(data.error || 'Errore', true);
+                }
+            } catch (err) {
+                showToast('Errore: ' + err.message, true);
+            }
         }
 
         // NAVIGATION
