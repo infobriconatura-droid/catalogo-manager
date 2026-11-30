@@ -3193,14 +3193,17 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
             col1_y = margin_top
             col2_y = margin_top
 
-        # Preferenza colonna (soft - non forza cambio pagina)
+        # Colonna manuale (forza quella colonna nella stessa pagina)
         manual_col = prod.get('colonna_manuale')
 
         # Verifica spazio disponibile
         fits_col0 = col1_y + box_h <= page_height
         fits_col1 = col2_y + box_h <= page_height
 
-        if not fits_col0 and not fits_col1:
+        # Se c'è colonna manuale, forza quella colonna (anche se sfora)
+        if manual_col is not None:
+            chosen_col = manual_col  # 0 o 1
+        elif not fits_col0 and not fits_col1:
             # Nessuna colonna ha spazio - nuova pagina
             if current_page:
                 pages.append(current_page)
@@ -3208,32 +3211,6 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
             col1_y = margin_top
             col2_y = margin_top
             continue  # Riprova con la nuova pagina
-
-        # Determina colonna (manuale FORZA la colonna, anche a costo di nuova pagina)
-        if manual_col == 0:
-            # Forza colonna SX
-            if fits_col0:
-                chosen_col = 0
-            else:
-                # SX piena - nuova pagina
-                if current_page:
-                    pages.append(current_page)
-                current_page = []
-                col1_y = margin_top
-                col2_y = margin_top
-                continue
-        elif manual_col == 1:
-            # Forza colonna DX
-            if fits_col1:
-                chosen_col = 1
-            else:
-                # DX piena - nuova pagina
-                if current_page:
-                    pages.append(current_page)
-                current_page = []
-                col1_y = margin_top
-                col2_y = margin_top
-                continue
         elif fits_col0 and fits_col1:
             # Entrambe hanno spazio - scegli quella con più spazio
             if col1_y <= col2_y:
@@ -3267,7 +3244,7 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
     if current_page:
         pages.append(current_page)
 
-    # REDISTRIBUISCI SPAZIO: per ogni pagina, distribuisci lo spazio vuoto
+    # REDISTRIBUISCI SPAZIO: per ogni pagina, distribuisci o comprimi
     for page in pages:
         if not page:
             continue
@@ -3276,27 +3253,35 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
         col0 = [p for p in page if p.get('_col') == 0]
         col1 = [p for p in page if p.get('_col') == 1]
 
-        # Redistribuisci colonna sinistra
-        if col0:
-            total_h = sum(p['_h'] for p in col0)
-            space_available = page_height - margin_top - total_h
-            if len(col0) > 1 and space_available > 0:
-                extra_gap = space_available // (len(col0))
-                y = margin_top
-                for p in col0:
-                    p['_y'] = y
-                    y += p['_h'] + row_gap + extra_gap
+        # Funzione per redistribuire/comprimere una colonna
+        def redistribute_column(col_prods):
+            if not col_prods:
+                return
+            total_h = sum(p['_h'] for p in col_prods)
+            gaps_needed = (len(col_prods) - 1) * row_gap
+            content_space = page_height - margin_top
+            space_available = content_space - total_h - gaps_needed
 
-        # Redistribuisci colonna destra
-        if col1:
-            total_h = sum(p['_h'] for p in col1)
-            space_available = page_height - margin_top - total_h
-            if len(col1) > 1 and space_available > 0:
-                extra_gap = space_available // (len(col1))
+            if space_available >= 0:
+                # C'è spazio - distribuisci uniformemente
+                extra_gap = space_available // max(len(col_prods), 1)
                 y = margin_top
-                for p in col1:
+                for p in col_prods:
                     p['_y'] = y
                     y += p['_h'] + row_gap + extra_gap
+            else:
+                # Sfora - comprimi proporzionalmente (min 70% dell'altezza originale)
+                overflow = -space_available
+                scale = max(0.70, 1 - (overflow / total_h))
+                y = margin_top
+                for p in col_prods:
+                    new_h = int(p['_h'] * scale)
+                    p['_y'] = y
+                    p['_h'] = new_h
+                    y += new_h + row_gap
+
+        redistribute_column(col0)
+        redistribute_column(col1)
 
     return pages
 
