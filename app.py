@@ -3424,9 +3424,10 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
                     p['_y'] = y
                     y += p['_h'] + row_gap + extra_per_gap
             else:
-                # Sfora - comprimi proporzionalmente (min 70% dell'altezza originale)
+                # Sfora - comprimi proporzionalmente (min 85% dell'altezza originale)
+                # 85% mantiene leggibilità anche per box con molte varianti
                 overflow = -space_available
-                scale = max(0.70, 1 - (overflow / total_h))
+                scale = max(0.85, 1 - (overflow / total_h))
                 y = margin_top
                 for p in col_prods:
                     new_h = int(p['_h'] * scale)
