@@ -914,17 +914,28 @@ class BoxGenerator:
 
         # Se non trova e abbiamo il codice, cerca file che iniziano con il codice
         if img is None and codice:
+            codice_str = str(codice).strip()
+            # Genera varianti con zeri iniziali (es. 936 -> 000936, 00936, 0936, 936)
+            codice_variants = [codice_str]
+            for pad in range(1, 7):
+                padded = codice_str.zfill(pad)
+                if padded not in codice_variants:
+                    codice_variants.append(padded)
+
             for folder in [FOTO_FOLDER, LOGO_FOLDER]:
                 if folder.exists():
                     for ext in ['.jpg', '.jpeg', '.png', '.JPG', '.JPEG', '.PNG', '.jfif']:
-                        for pattern in [f"{codice}{ext}", f"{codice}_*{ext}", f"P{codice}*{ext}"]:
-                            matches = list(folder.glob(pattern))
-                            if matches:
-                                try:
-                                    img = Image.open(matches[0]).convert('RGBA')
-                                    break
-                                except:
-                                    pass
+                        for cod_var in codice_variants:
+                            for pattern in [f"{cod_var}{ext}", f"{cod_var}_*{ext}", f"P{cod_var}*{ext}", f"P00{cod_var}*{ext}"]:
+                                matches = list(folder.glob(pattern))
+                                if matches:
+                                    try:
+                                        img = Image.open(matches[0]).convert('RGBA')
+                                        break
+                                    except:
+                                        pass
+                            if img:
+                                break
                         if img:
                             break
                 if img:
@@ -1759,6 +1770,23 @@ def api_stats():
         'task_aperti': task_aperti,
         'task_completati': task_completati
     })
+
+
+@app.route('/api/clear-box-cache', methods=['POST'])
+def api_clear_box_cache():
+    """Svuota la cache dei box generati e la cache immagini in memoria"""
+    try:
+        count = 0
+        if BOX_CACHE_FOLDER.exists():
+            for f in BOX_CACHE_FOLDER.glob('*'):
+                if f.is_file():
+                    f.unlink()
+                    count += 1
+        # Svuota anche cache in memoria
+        box_generator._image_cache.clear()
+        return jsonify({'success': True, 'deleted': count, 'message': f'Cache svuotata: {count} file rimossi'})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 @app.route('/api/prodotti')
@@ -3658,10 +3686,51 @@ def api_generate_catalog_pdf():
 
     pages_images = []
 
+    # Font per header/footer
+    try:
+        from PIL import ImageFont
+        header_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 36)
+        footer_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 24)
+        page_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
+    except:
+        header_font = ImageFont.load_default()
+        footer_font = ImageFont.load_default()
+        page_font = ImageFont.load_default()
+
+    GREEN_DARK = (27, 67, 50)
+    total_pages = len(pages)
+
     # Genera tutte le pagine
     for page_num, page_products in enumerate(pages):
         # Crea pagina A4
         page_img = Image.new('RGB', (PAGE_W, PAGE_H), (255, 255, 255))
+        draw = ImageDraw.Draw(page_img)
+
+        # === HEADER VERDE ===
+        header_h = 70
+        draw.rectangle([0, 0, PAGE_W, header_h], fill=GREEN_DARK)
+
+        # Nome categoria (sinistra)
+        draw.text((MARGIN, header_h // 2), categoria.upper(), font=header_font, fill=(255, 255, 255), anchor="lm")
+
+        # Posizioni (destra)
+        if page_products:
+            pos_min = min(p.get('posizione', 0) for p in page_products if p.get('posizione'))
+            pos_max = max(p.get('posizione', 0) for p in page_products if p.get('posizione'))
+            pos_text = f"Pos. {pos_min} - {pos_max}" if pos_min != pos_max else f"Pos. {pos_min}"
+            draw.text((PAGE_W - MARGIN, header_h // 2), pos_text, font=header_font, fill=(255, 255, 255), anchor="rm")
+
+        # === FOOTER ===
+        footer_h = 50
+        footer_y = PAGE_H - footer_h
+        draw.rectangle([0, footer_y, PAGE_W, PAGE_H], fill=(245, 245, 245))
+
+        # Testo footer
+        draw.text((MARGIN, footer_y + footer_h // 2), "PUGLIESE GROUP - Catalogo 2026", font=footer_font, fill=(100, 100, 100), anchor="lm")
+
+        # Numero pagina (destra)
+        page_text = f"Pagina {page_num + 1} di {total_pages}"
+        draw.text((PAGE_W - MARGIN, footer_y + footer_h // 2), page_text, font=page_font, fill=GREEN_DARK, anchor="rm")
 
         # Genera e posiziona ogni box
         for prod in page_products:
