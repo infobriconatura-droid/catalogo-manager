@@ -3727,6 +3727,189 @@ def api_download_catalog_pdf(filename):
     return send_file(str(filepath), mimetype='application/pdf', as_attachment=True, download_name=filename)
 
 
+@app.route('/api/catalog/export-indesign')
+def api_export_indesign():
+    """
+    Genera ZIP per InDesign con:
+    - Box PNG singoli
+    - JSON con coordinate di impaginazione
+    """
+    import zipfile
+
+    categoria = request.args.get('categoria', 'default')
+    template = request.args.get('template', 'corporate')
+
+    conn = get_db()
+    c = conn.cursor()
+
+    # Prendi prodotti ordinati per posizione con dati manuali
+    c.execute('''
+        SELECT p.*, pos.posizione, pos.colonna_manuale, pos.forza_nuova_pagina
+        FROM prodotti p
+        INNER JOIN posizioni pos ON p.codice_principale = pos.codice
+        WHERE pos.categoria = ?
+        ORDER BY pos.posizione
+    ''', (categoria,))
+
+    all_products = [dict(row) for row in c.fetchall()]
+
+    if not all_products:
+        conn.close()
+        return jsonify({'error': 'Nessun prodotto trovato'}), 404
+
+    # Usa impaginazione dinamica
+    pages = impagina_dinamico(all_products, conn)
+
+    # Pre-carica varianti
+    all_prod_ids = [prod['id'] for prod in all_products]
+    if all_prod_ids:
+        placeholders = ','.join('?' * len(all_prod_ids))
+        c.execute(f'''
+            SELECT * FROM varianti
+            WHERE prodotto_id IN ({placeholders}) AND (escludi_stampa = 0 OR escludi_stampa IS NULL)
+            ORDER BY prodotto_id, ordine
+        ''', all_prod_ids)
+        varianti_map = {}
+        for v in [dict(row) for row in c.fetchall()]:
+            pid = v['prodotto_id']
+            if pid not in varianti_map:
+                varianti_map[pid] = []
+            varianti_map[pid].append(v)
+    else:
+        varianti_map = {}
+
+    conn.close()
+
+    # Dimensioni pagina A4 @ 300dpi (coordinate per InDesign)
+    PAGE_W = 2480
+    PAGE_H = 3508
+    MARGIN = 60
+    COL_GAP = 40
+    col_w = (PAGE_W - 2 * MARGIN - COL_GAP) // 2
+
+    # Crea ZIP in memoria
+    zip_buffer = io.BytesIO()
+    layout_data = {
+        'categoria': categoria,
+        'page_size': {'width': PAGE_W, 'height': PAGE_H, 'unit': 'px', 'dpi': 300},
+        'margins': {'top': MARGIN, 'left': MARGIN, 'right': MARGIN, 'bottom': MARGIN},
+        'columns': {'width': col_w, 'gap': COL_GAP},
+        'pages': []
+    }
+
+    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+        # Genera box e coordinate per ogni pagina
+        for page_num, page_products in enumerate(pages):
+            page_data = {'page': page_num + 1, 'boxes': []}
+
+            for prod in page_products:
+                varianti = varianti_map.get(prod['id'], [])
+                if not varianti:
+                    continue
+
+                # Genera box PNG
+                prod_template = 'fullhd' if prod.get('doppia_colonna') == 1 else template
+                box_img = box_generator.generate(prod, varianti, prod_template)
+
+                # Ridimensiona per la colonna
+                if prod.get('doppia_colonna') == 1:
+                    target_w = col_w * 2 + COL_GAP
+                else:
+                    target_w = col_w
+                target_h = prod.get('_h', 1200)
+                box_scaled = box_generator._contain(box_img, target_w, target_h)
+
+                # Calcola posizione X
+                col = prod.get('_col', 0)
+                if prod.get('doppia_colonna') == 1:
+                    x = MARGIN
+                elif col == 0:
+                    x = MARGIN
+                else:
+                    x = MARGIN + col_w + COL_GAP
+
+                y = prod.get('_y', MARGIN)
+
+                # Salva PNG nel ZIP
+                box_filename = f"page{page_num+1:02d}_{prod['codice_principale']}.png"
+                img_buffer = io.BytesIO()
+                box_scaled.save(img_buffer, format='PNG', optimize=True)
+                zf.writestr(f"boxes/{box_filename}", img_buffer.getvalue())
+
+                # Aggiungi coordinate
+                page_data['boxes'].append({
+                    'codice': prod['codice_principale'],
+                    'nome': prod.get('nome', ''),
+                    'file': f"boxes/{box_filename}",
+                    'x': x,
+                    'y': y,
+                    'width': box_scaled.width,
+                    'height': box_scaled.height,
+                    'col': col,
+                    'doppia_colonna': prod.get('doppia_colonna', 0) == 1
+                })
+
+            layout_data['pages'].append(page_data)
+
+        # Aggiungi JSON layout
+        zf.writestr('layout.json', json.dumps(layout_data, indent=2, ensure_ascii=False))
+
+        # Aggiungi script InDesign JSX
+        indesign_script = '''// Script InDesign per importare box catalogo
+// Apri questo file in InDesign (File > Script > Run Script)
+
+#target indesign
+
+var layoutFile = File.openDialog("Seleziona layout.json");
+if (layoutFile) {
+    layoutFile.open("r");
+    var layout = JSON.parse(layoutFile.read());
+    layoutFile.close();
+
+    var doc = app.activeDocument;
+    var basePath = layoutFile.parent.fsName + "/";
+
+    // Per ogni pagina
+    for (var p = 0; p < layout.pages.length; p++) {
+        var pageData = layout.pages[p];
+        var page = doc.pages[p] || doc.pages.add();
+
+        // Per ogni box nella pagina
+        for (var b = 0; b < pageData.boxes.length; b++) {
+            var box = pageData.boxes[b];
+            var imgFile = new File(basePath + box.file);
+
+            if (imgFile.exists) {
+                // Converti pixel in mm (300 DPI)
+                var xMm = box.x * 25.4 / 300;
+                var yMm = box.y * 25.4 / 300;
+                var wMm = box.width * 25.4 / 300;
+                var hMm = box.height * 25.4 / 300;
+
+                var frame = page.rectangles.add({
+                    geometricBounds: [yMm, xMm, yMm + hMm, xMm + wMm]
+                });
+                frame.place(imgFile);
+                frame.fit(FitOptions.PROPORTIONALLY);
+            }
+        }
+    }
+
+    alert("Importazione completata: " + layout.pages.length + " pagine");
+}
+'''
+        zf.writestr('import_indesign.jsx', indesign_script)
+
+    zip_buffer.seek(0)
+
+    return send_file(
+        zip_buffer,
+        mimetype='application/zip',
+        as_attachment=True,
+        download_name=f'InDesign_{categoria}_{datetime.now().strftime("%Y%m%d")}.zip'
+    )
+
+
 @app.route('/api/catalog/categories')
 def api_catalog_categories():
     """Restituisce le categorie disponibili con il conteggio prodotti"""

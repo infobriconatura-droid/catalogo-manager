@@ -443,6 +443,7 @@
             <select id="categoriaSelect">
                 <option value="">Seleziona categoria...</option>
             </select>
+            <button id="btnExportInDesign" class="btn" onclick="exportInDesign()" style="background: #1e3a5f;">📐 Export InDesign</button>
             <a href="/" class="btn">← Torna al Manager</a>
         </div>
     </div>
@@ -532,6 +533,49 @@
         const ZOOM_STEP = 0.1;
         const MIN_ZOOM = 0.3;
         const MAX_ZOOM = 3;
+
+        // EXPORT INDESIGN
+        async function exportInDesign() {
+            if (!categoria) {
+                showToast('⚠️ Seleziona prima una categoria');
+                return;
+            }
+
+            const btn = document.getElementById('btnExportInDesign');
+            const originalText = btn.innerHTML;
+            btn.innerHTML = '⏳ Generando...';
+            btn.disabled = true;
+
+            try {
+                showToast(`📐 Generazione box per InDesign in corso...`);
+
+                // Chiama API per generare ZIP con box + coordinate
+                const response = await fetch(`/api/catalog/export-indesign?categoria=${encodeURIComponent(categoria)}`);
+
+                if (!response.ok) {
+                    throw new Error('Errore nella generazione');
+                }
+
+                // Scarica il file ZIP
+                const blob = await response.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `InDesign_${categoria}_${new Date().toISOString().slice(0,10)}.zip`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                window.URL.revokeObjectURL(url);
+
+                showToast(`✅ Export completato! Scaricato ZIP con ${pagesData.total_products} box`);
+            } catch (err) {
+                console.error('Errore export:', err);
+                showToast('❌ Errore durante l\'export: ' + err.message);
+            } finally {
+                btn.innerHTML = originalText;
+                btn.disabled = false;
+            }
+        }
 
         // INIT
         async function init() {
