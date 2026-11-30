@@ -3925,24 +3925,16 @@ def api_generate_catalog_pdf():
     if not pages_images:
         return jsonify({'error': 'Nessuna pagina generata'}), 404
 
-    # Converti tutte le pagine da RGB a CMYK per stampa professionale
-    pages_cmyk = []
-    for page_rgb in pages_images:
-        # Conversione RGB -> CMYK
-        page_cmyk = page_rgb.convert('CMYK')
-        pages_cmyk.append(page_cmyk)
-
-    # Salva come PDF in CMYK
-    pdf_filename = f"catalogo_{categoria}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_CMYK.pdf"
+    # Salva PDF in RGB (senza conversione CMYK per velocità)
+    pdf_filename = f"catalogo_{categoria}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
     pdf_path = EXPORT_FOLDER / pdf_filename
 
-    # Salva prima immagine e aggiungi le altre
-    pages_cmyk[0].save(
+    pages_images[0].save(
         str(pdf_path),
         'PDF',
         resolution=300,
         save_all=True,
-        append_images=pages_cmyk[1:] if len(pages_cmyk) > 1 else []
+        append_images=pages_images[1:] if len(pages_images) > 1 else []
     )
 
     return jsonify({
