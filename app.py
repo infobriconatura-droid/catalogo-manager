@@ -3209,17 +3209,31 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
             col2_y = margin_top
             continue  # Riprova con la nuova pagina
 
-        # Determina colonna (preferenza manuale se possibile, altrimenti bilanciamento)
-        if manual_col == 0 and fits_col0:
-            chosen_col = 0
-        elif manual_col == 1 and fits_col1:
-            chosen_col = 1
-        elif manual_col == 0 and not fits_col0 and fits_col1:
-            # Preferisce SX ma è piena, usa DX (resta sulla pagina)
-            chosen_col = 1
-        elif manual_col == 1 and not fits_col1 and fits_col0:
-            # Preferisce DX ma è piena, usa SX (resta sulla pagina)
-            chosen_col = 0
+        # Determina colonna (manuale FORZA la colonna, anche a costo di nuova pagina)
+        if manual_col == 0:
+            # Forza colonna SX
+            if fits_col0:
+                chosen_col = 0
+            else:
+                # SX piena - nuova pagina
+                if current_page:
+                    pages.append(current_page)
+                current_page = []
+                col1_y = margin_top
+                col2_y = margin_top
+                continue
+        elif manual_col == 1:
+            # Forza colonna DX
+            if fits_col1:
+                chosen_col = 1
+            else:
+                # DX piena - nuova pagina
+                if current_page:
+                    pages.append(current_page)
+                current_page = []
+                col1_y = margin_top
+                col2_y = margin_top
+                continue
         elif fits_col0 and fits_col1:
             # Entrambe hanno spazio - scegli quella con più spazio
             if col1_y <= col2_y:
