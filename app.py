@@ -3344,12 +3344,31 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
             col1_y = margin_top
             col2_y = margin_top
 
+        # Box con molte varianti (>18) devono iniziare in una colonna vuota
+        # per evitare compressione eccessiva
+        is_large_box = num_var > 18
+
         # Colonna manuale (forza quella colonna nella stessa pagina)
         manual_col = prod.get('colonna_manuale')
 
         # Verifica spazio disponibile
         fits_col0 = col1_y + box_h <= page_height
         fits_col1 = col2_y + box_h <= page_height
+
+        # Box grandi: devono iniziare da una colonna vuota (margin_top)
+        if is_large_box and manual_col is None:
+            # Cerca una colonna vuota
+            col0_empty = col1_y == margin_top
+            col1_empty = col2_y == margin_top
+
+            if not col0_empty and not col1_empty:
+                # Nessuna colonna vuota - nuova pagina
+                if current_page:
+                    pages.append(current_page)
+                current_page = []
+                col1_y = margin_top
+                col2_y = margin_top
+                continue  # Riprova con la nuova pagina
 
         # Se c'è colonna manuale, forza quella colonna (anche se sfora)
         if manual_col is not None:
