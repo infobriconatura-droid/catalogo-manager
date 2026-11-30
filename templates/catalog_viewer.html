@@ -478,6 +478,7 @@
                 <div class="toolbar-group">
                     <button class="btn" onclick="toggleRepositionMode()" id="repositionBtn" title="Modalità riposizionamento">🔀 Sposta Box</button>
                     <button class="btn" onclick="resetAllColumns()" id="resetColsBtn" title="Reset tutte le colonne manuali" style="display:none;">↩️ Reset</button>
+                    <button class="btn" onclick="reloadCurrentCategory()" id="reloadBtn" title="Ricalcola impaginazione">🔄 Ricalcola</button>
                     <button class="btn" onclick="generatePDF()" id="pdfBtn">📄 Genera PDF</button>
                 </div>
             </div>
@@ -521,6 +522,11 @@
         let productPositions = []; // Per click detection
         let repositionMode = false; // Modalità riposizionamento attiva
 
+        // CACHE CATEGORIE - precaricate all'avvio
+        let categoriesCache = {};  // { 'AGRICOLTURA': {pages: [...], total_pages: N, ...}, ... }
+        let categoriesList = [];   // Lista nomi categorie
+        let loadingCategories = false;
+
         const DYNAMIC_LAYOUT = true;  // Usa impaginazione dinamica
         const ZOOM_STEP = 0.1;
         const MIN_ZOOM = 0.3;
@@ -543,12 +549,20 @@
                     loadCatalog();
                 }
             }
+
+            // Pre-carica TUTTE le categorie in background
+            preloadAllCategories();
         }
 
         async function loadCategories() {
             try {
                 const res = await fetch('/api/catalog/categories');
                 const data = await res.json();
+
+                // Salva lista categorie per preload
+                categoriesList = data.categories
+                    .filter(c => c.categoria && c.categoria !== 'null')
+                    .map(c => c.categoria);
 
                 const select = document.getElementById('categoriaSelect');
                 select.innerHTML = '<option value="">Seleziona categoria...</option>' +
@@ -568,13 +582,44 @@
             }
         }
 
-        async function loadCatalog() {
+        // Pre-carica TUTTE le categorie in background
+        async function preloadAllCategories() {
+            if (loadingCategories) return;
+            loadingCategories = true;
+
+            showToast(`⏳ Pre-caricamento ${categoriesList.length} categorie...`);
+
+            let loaded = 0;
+            for (const cat of categoriesList) {
+                if (!categoriesCache[cat]) {
+                    try {
+                        const res = await fetch(`/api/catalog/pages-dynamic?categoria=${encodeURIComponent(cat)}`);
+                        categoriesCache[cat] = await res.json();
+                        loaded++;
+                    } catch (err) {
+                        console.error(`Errore preload ${cat}:`, err);
+                    }
+                }
+            }
+
+            loadingCategories = false;
+            showToast(`✅ ${loaded} categorie caricate! Cambio istantaneo.`);
+        }
+
+        async function loadCatalog(forceReload = false) {
             showLoading(true);
 
             try {
-                // Carica info pagine con layout DINAMICO
-                const res = await fetch(`/api/catalog/pages-dynamic?categoria=${encodeURIComponent(categoria)}`);
-                pagesData = await res.json();
+                // Usa cache se disponibile e non forzato reload
+                if (!forceReload && categoriesCache[categoria]) {
+                    pagesData = categoriesCache[categoria];
+                } else {
+                    // Carica da server
+                    const res = await fetch(`/api/catalog/pages-dynamic?categoria=${encodeURIComponent(categoria)}`);
+                    pagesData = await res.json();
+                    // Aggiorna cache
+                    categoriesCache[categoria] = pagesData;
+                }
 
                 totalPages = pagesData.total_pages;
                 currentPage = 1;
@@ -597,6 +642,20 @@
             } finally {
                 showLoading(false);
             }
+        }
+
+        // Ricalcola categoria corrente (forza reload)
+        async function reloadCurrentCategory() {
+            if (!categoria) {
+                showToast('Seleziona prima una categoria', true);
+                return;
+            }
+            const savedPage = currentPage;
+            showToast('🔄 Ricalcolo impaginazione...');
+            await loadCatalog(true);  // forza reload
+            const targetPage = Math.min(savedPage, totalPages);
+            await loadPageContent(targetPage);
+            showToast('✅ Impaginazione aggiornata');
         }
 
         function loadThumbnails() {
@@ -834,7 +893,7 @@
         }
 
         async function moveBox(codice, colonna) {
-            const savedPage = currentPage; // Salva pagina corrente
+            const savedPage = currentPage;
             try {
                 const res = await fetch('/api/posizioni/set-column', {
                     method: 'POST',
@@ -850,12 +909,10 @@
 
                 if (data.success) {
                     showToast(data.message);
-                    // Ricarica il catalogo
-                    await loadCatalog();
-                    // Torna alla pagina dove eravamo (o ultima se non esiste più)
+                    // Ricarica SOLO questa categoria (forza reload)
+                    await loadCatalog(true);
                     const targetPage = Math.min(savedPage, totalPages);
                     await loadPageContent(targetPage);
-                    // Riattiva la modalità reposition
                     if (repositionMode) {
                         const grid = document.querySelector('.products-grid');
                         if (grid) grid.classList.add('reposition-mode');
@@ -884,7 +941,7 @@
 
                 if (data.success) {
                     showToast(data.message);
-                    await loadCatalog();
+                    await loadCatalog(true);  // forza reload
                     const targetPage = Math.min(savedPage, totalPages);
                     await loadPageContent(targetPage);
                     if (repositionMode) {
@@ -916,7 +973,7 @@
 
                 if (data.success) {
                     showToast(`Reset ${data.reset} layout manuali`);
-                    await loadCatalog();
+                    await loadCatalog(true);  // forza reload
                     const targetPage = Math.min(savedPage, totalPages);
                     await loadPageContent(targetPage);
                     if (repositionMode) {
