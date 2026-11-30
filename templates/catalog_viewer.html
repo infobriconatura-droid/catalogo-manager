@@ -1148,7 +1148,44 @@
             }, { passive: false });
         }
 
-        // PDF GENERATION
+        // PDF GENERATION - con pre-generazione box per evitare timeout
+        async function pregenerateBoxes(cat, onProgress) {
+            let start = 0;
+            const batchSize = 30;
+            let total = 0;
+
+            while (true) {
+                const res = await fetch('/api/catalog/pregenerate-boxes', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        categoria: cat,
+                        start: start,
+                        limit: batchSize
+                    })
+                });
+
+                if (!res.ok) {
+                    throw new Error(`Errore pre-generazione: ${res.status}`);
+                }
+
+                const data = await res.json();
+                total = data.total;
+
+                if (onProgress) {
+                    onProgress(Math.min(start + batchSize, total), total);
+                }
+
+                if (!data.has_more) {
+                    break;
+                }
+
+                start = data.next_start;
+            }
+
+            return total;
+        }
+
         async function generatePDF() {
             if (!categoria) {
                 showToast('Seleziona una categoria', true);
@@ -1157,10 +1194,19 @@
 
             const btn = document.getElementById('pdfBtn');
             btn.disabled = true;
-            btn.textContent = '⏳ Generazione...';
 
             try {
-                showToast('⏳ Generazione PDF in corso... può richiedere qualche minuto');
+                // Fase 1: Pre-genera tutti i box
+                btn.textContent = '⏳ Pre-generazione box...';
+                showToast('⏳ Fase 1: Pre-generazione box in corso...');
+
+                await pregenerateBoxes(categoria, (done, total) => {
+                    btn.textContent = `⏳ Box: ${done}/${total}`;
+                });
+
+                // Fase 2: Genera PDF (ora veloce perché box sono in cache)
+                btn.textContent = '⏳ Creazione PDF...';
+                showToast('⏳ Fase 2: Assemblaggio PDF...');
 
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 300000); // 5 minuti timeout

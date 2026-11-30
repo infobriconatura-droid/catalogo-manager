@@ -1789,6 +1789,98 @@ def api_clear_box_cache():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/catalog/pregenerate-boxes', methods=['POST'])
+def api_pregenerate_boxes():
+    """
+    Pre-genera i box per una categoria in batch.
+    Utile per evitare timeout durante la generazione PDF.
+    Parametri: categoria, start (default 0), limit (default 50)
+    """
+    data = request.json or {}
+    categoria = data.get('categoria')
+    start = data.get('start', 0)
+    limit = data.get('limit', 50)
+
+    if not categoria:
+        return jsonify({'error': 'Categoria richiesta'}), 400
+
+    conn = get_db()
+    c = conn.cursor()
+
+    # Conta totale prodotti
+    c.execute('''
+        SELECT COUNT(*) FROM prodotti p
+        INNER JOIN posizioni pos ON p.codice_principale = pos.codice
+        WHERE pos.categoria = ?
+    ''', (categoria,))
+    total = c.fetchone()[0]
+
+    # Prendi batch di prodotti
+    c.execute('''
+        SELECT p.*, pos.posizione
+        FROM prodotti p
+        INNER JOIN posizioni pos ON p.codice_principale = pos.codice
+        WHERE pos.categoria = ?
+        ORDER BY pos.posizione
+        LIMIT ? OFFSET ?
+    ''', (categoria, limit, start))
+
+    products = [dict(row) for row in c.fetchall()]
+
+    # Pre-carica varianti per questi prodotti
+    prod_ids = [p['id'] for p in products]
+    if prod_ids:
+        placeholders = ','.join('?' * len(prod_ids))
+        c.execute(f'''
+            SELECT * FROM varianti
+            WHERE prodotto_id IN ({placeholders}) AND (escludi_stampa = 0 OR escludi_stampa IS NULL)
+            ORDER BY prodotto_id, ordine
+        ''', prod_ids)
+        all_varianti = [dict(row) for row in c.fetchall()]
+        varianti_map = {}
+        for v in all_varianti:
+            pid = v['prodotto_id']
+            if pid not in varianti_map:
+                varianti_map[pid] = []
+            varianti_map[pid].append(v)
+    else:
+        varianti_map = {}
+
+    # Genera box per ogni prodotto
+    generated = 0
+    cached = 0
+    errors = []
+
+    for prod in products:
+        try:
+            varianti = varianti_map.get(prod['id'], [])
+            # Genera box (usa cache se disponibile)
+            box_img = box_generator.generate(prod, varianti, template='corporate', use_cache=True)
+            if box_img:
+                generated += 1
+        except Exception as e:
+            errors.append(f"{prod.get('codice_principale', 'unknown')}: {str(e)}")
+
+    conn.close()
+
+    next_start = start + limit
+    has_more = next_start < total
+
+    return jsonify({
+        'success': True,
+        'categoria': categoria,
+        'total': total,
+        'processed': len(products),
+        'generated': generated,
+        'from_cache': cached,
+        'start': start,
+        'next_start': next_start if has_more else None,
+        'has_more': has_more,
+        'progress': f"{min(next_start, total)}/{total}",
+        'errors': errors[:10] if errors else []
+    })
+
+
 @app.route('/api/varianti/clear-prices', methods=['POST'])
 def api_clear_prices():
     """Azzera tutti i prezzi delle varianti"""
