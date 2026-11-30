@@ -1148,7 +1148,7 @@ class BoxGenerator:
         table_x = PAD_X
         table_w = W - 2 * PAD_X
         
-        headers = ["CODICE", "MODELLO", "U.M.", "MV", "CF", "NETTO"]
+        headers = ["CODICE", "MODELLO", "U.M.", "MV", "CF", "LISTINO"]
         ratios = [0.15, 0.30, 0.10, 0.08, 0.10, 0.27]
         col_w = [int(table_w * r) for r in ratios]
         col_w[-1] = table_w - sum(col_w[:-1])
@@ -1284,7 +1284,7 @@ class BoxGenerator:
         label_box(col2_x, grid_y + box_h + row_gap, "CF")
         value_box(col2_x + box_w, grid_y + box_h + row_gap, str(var.get("cf", "") or "1"), f_val)
         
-        label_box(col2_x, grid_y + 2*(box_h + row_gap), "NETTO")
+        label_box(col2_x, grid_y + 2*(box_h + row_gap), "LISTINO")
         value_box(col2_x + box_w, grid_y + 2*(box_h + row_gap), self.format_price(var.get("listino")), f_val_big)
         
         return img
@@ -1440,7 +1440,7 @@ class BoxGenerator:
             ("U.M.", 0.10),
             ("MV", 0.10),
             ("CF", 0.10),
-            ("NETTO", 0.20)
+            ("LISTINO", 0.20)
         ]
         
         # Posizioni colonne
@@ -1589,7 +1589,7 @@ class BoxGenerator:
             ("U.M.", v.get("um", "") or "PZ"),
             ("MIN. VENDITA (MV)", v.get("mv", "") or "1"),
             ("CONFEZIONE (CF)", v.get("cf", "") or "1"),
-            ("NETTO", self.format_price(v.get("listino")))
+            ("LISTINO", self.format_price(v.get("listino")))
         ]
         
         row_h = 110
@@ -1786,6 +1786,37 @@ def api_clear_box_cache():
         box_generator._image_cache.clear()
         return jsonify({'success': True, 'deleted': count, 'message': f'Cache svuotata: {count} file rimossi'})
     except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/varianti/clear-prices', methods=['POST'])
+def api_clear_prices():
+    """Azzera tutti i prezzi delle varianti"""
+    conn = get_db()
+    c = conn.cursor()
+    try:
+        # Conta quanti prezzi ci sono
+        c.execute("SELECT COUNT(*) FROM varianti WHERE listino IS NOT NULL AND listino != ''")
+        count_before = c.fetchone()[0]
+
+        # Azzera tutti i prezzi
+        c.execute("UPDATE varianti SET listino = NULL")
+        conn.commit()
+
+        # Svuota cache box (i prezzi sono cambiati)
+        for f in BOX_CACHE_FOLDER.glob('*'):
+            if f.is_file():
+                f.unlink()
+        box_generator._image_cache.clear()
+
+        conn.close()
+        return jsonify({
+            'success': True,
+            'cleared': count_before,
+            'message': f'Azzerati {count_before} prezzi'
+        })
+    except Exception as e:
+        conn.close()
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
