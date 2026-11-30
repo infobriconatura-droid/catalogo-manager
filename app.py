@@ -3259,16 +3259,19 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
                 return
             total_h = sum(p['_h'] for p in col_prods)
             gaps_needed = (len(col_prods) - 1) * row_gap
-            content_space = page_height - margin_top
+            content_space = page_height - margin_top - 60  # 60 = margine basso
             space_available = content_space - total_h - gaps_needed
 
             if space_available >= 0:
-                # C'è spazio - distribuisci uniformemente
-                extra_gap = space_available // max(len(col_prods), 1)
-                y = margin_top
-                for p in col_prods:
+                # C'è spazio - distribuisci uniformemente TRA gli spazi (incluso sopra/sotto)
+                # n box = n+1 spazi (sopra primo, tra ogni coppia, sotto ultimo)
+                num_gaps = len(col_prods) + 1
+                extra_per_gap = space_available // num_gaps
+
+                y = margin_top + extra_per_gap  # Spazio extra sopra il primo
+                for idx, p in enumerate(col_prods):
                     p['_y'] = y
-                    y += p['_h'] + row_gap + extra_gap
+                    y += p['_h'] + row_gap + extra_per_gap
             else:
                 # Sfora - comprimi proporzionalmente (min 70% dell'altezza originale)
                 overflow = -space_available
