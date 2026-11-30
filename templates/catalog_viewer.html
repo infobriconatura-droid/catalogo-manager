@@ -439,8 +439,9 @@
 
                 <div class="toolbar-group page-nav">
                     <button class="btn" onclick="prevPage()" id="prevBtn" disabled>◀ Prec</button>
-                    <input type="number" id="pageInput" value="1" min="1" onchange="goToPage(this.value)">
+                    <input type="number" id="pageInput" value="1" min="1" onkeydown="if(event.key==='Enter')goToPage(this.value)">
                     <span>/ <span id="totalPagesSpan">-</span></span>
+                    <button class="btn" onclick="goToPage(document.getElementById('pageInput').value)" title="Vai alla pagina">Vai</button>
                     <button class="btn" onclick="nextPage()" id="nextBtn" disabled>Succ ▶</button>
                 </div>
 
@@ -796,6 +797,7 @@
         }
 
         async function moveBox(codice, colonna) {
+            const savedPage = currentPage; // Salva pagina corrente
             try {
                 const res = await fetch('/api/posizioni/set-column', {
                     method: 'POST',
@@ -811,9 +813,11 @@
 
                 if (data.success) {
                     showToast(data.message);
-                    // Ricarica la pagina per vedere l'effetto
+                    // Ricarica il catalogo
                     await loadCatalog();
-                    await loadPageContent(currentPage);
+                    // Torna alla pagina dove eravamo (o ultima se non esiste più)
+                    const targetPage = Math.min(savedPage, totalPages);
+                    await loadPageContent(targetPage);
                     // Riattiva la modalità reposition
                     if (repositionMode) {
                         const grid = document.querySelector('.products-grid');
@@ -832,6 +836,7 @@
                 return;
             }
 
+            const savedPage = currentPage; // Salva pagina corrente
             try {
                 const res = await fetch('/api/posizioni/reset-columns', {
                     method: 'POST',
@@ -845,7 +850,9 @@
                     showToast(`Reset ${data.reset} posizioni manuali`);
                     // Ricarica
                     await loadCatalog();
-                    await loadPageContent(currentPage);
+                    // Torna alla pagina dove eravamo
+                    const targetPage = Math.min(savedPage, totalPages);
+                    await loadPageContent(targetPage);
                     if (repositionMode) {
                         const grid = document.querySelector('.products-grid');
                         if (grid) grid.classList.add('reposition-mode');
