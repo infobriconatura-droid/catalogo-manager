@@ -439,6 +439,7 @@
             Catalogo Viewer
         </h1>
         <div class="header-controls">
+            <span id="preloadStatus" style="font-size: 0.8rem; opacity: 0.8; margin-right: 10px;">⏳ Caricamento...</span>
             <select id="categoriaSelect">
                 <option value="">Seleziona categoria...</option>
             </select>
@@ -587,7 +588,9 @@
             if (loadingCategories) return;
             loadingCategories = true;
 
-            showToast(`⏳ Pre-caricamento ${categoriesList.length} categorie...`);
+            const statusEl = document.getElementById('preloadStatus');
+            const total = categoriesList.length;
+            statusEl.textContent = `⏳ 0/${total}`;
 
             let loaded = 0;
             for (const cat of categoriesList) {
@@ -596,14 +599,19 @@
                         const res = await fetch(`/api/catalog/pages-dynamic?categoria=${encodeURIComponent(cat)}`);
                         categoriesCache[cat] = await res.json();
                         loaded++;
+                        statusEl.textContent = `⏳ ${loaded}/${total}`;
                     } catch (err) {
                         console.error(`Errore preload ${cat}:`, err);
                     }
+                } else {
+                    loaded++;
+                    statusEl.textContent = `⏳ ${loaded}/${total}`;
                 }
             }
 
             loadingCategories = false;
-            showToast(`✅ ${loaded} categorie caricate! Cambio istantaneo.`);
+            statusEl.textContent = `✅ ${total} pronte`;
+            statusEl.style.color = '#4ade80';
         }
 
         async function loadCatalog(forceReload = false) {
