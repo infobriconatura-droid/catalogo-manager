@@ -481,6 +481,9 @@
                     <button class="btn" onclick="toggleRepositionMode()" id="repositionBtn" title="Modalità riposizionamento">🔀 Sposta Box</button>
                     <button class="btn" onclick="resetAllColumns()" id="resetColsBtn" title="Reset tutte le colonne manuali" style="display:none;">↩️ Reset</button>
                     <button class="btn" onclick="reloadCurrentCategory()" id="reloadBtn" title="Ricalcola impaginazione">🔄 Ricalcola</button>
+                    <label style="display:flex; align-items:center; gap:5px; font-size:12px; color:#666;">
+                        <input type="checkbox" id="includeBleed" checked> Bleed (stampa)
+                    </label>
                     <button class="btn" onclick="generatePDF()" id="pdfBtn">📄 Genera PDF</button>
                 </div>
             </div>
@@ -1216,7 +1219,8 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         categoria: categoria,
-                        template: 'corporate'
+                        template: 'corporate',
+                        include_bleed: document.getElementById('includeBleed')?.checked ? 1 : 0
                     }),
                     signal: controller.signal
                 });

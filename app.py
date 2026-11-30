@@ -1289,7 +1289,7 @@ class BoxGenerator:
         
         return img
     
-    def generate_corporate(self, prodotto, varianti):
+    def generate_corporate(self, prodotto, varianti, row_scale=1.0):
         """
         Template CORPORATE - Ottimizzato per stampa A4 a due colonne (InDesign)
         - Larghezza: 1080px (~92mm a 300dpi, perfetto per colonna A4)
@@ -1297,29 +1297,32 @@ class BoxGenerator:
         - SENZA spazio bianco intorno
         - Codice in GRASSETTO
         - Striscia verde in basso
+        - row_scale: fattore di scala per le righe varianti (0.7-1.0)
+                     per comprimere l'altezza riducendo il font, NON la larghezza
         """
         W = 1080
-        
+
         # Colori
         GREEN_DARK = (27, 67, 50)
         BG = (255, 255, 255)
         TEXT_MAIN = (20, 20, 20)
         GRID = (180, 180, 180)
         ROW_ALT = (245, 245, 245)
-        
-        # Dimensioni
-        header_h = 50           # Header ridotto
-        row_h = 50              # Righe 50px
+
+        # Dimensioni BASE (scalate con row_scale per compressione)
+        row_scale = max(0.70, min(1.0, row_scale))  # Limita tra 70% e 100%
+        header_h = int(50 * row_scale)              # Header scalato
+        row_h = int(50 * row_scale)                 # Righe scalate
         border_width = 2
-        strip_h = 14            # Striscia verde in basso
+        strip_h = 14            # Striscia verde in basso (fissa)
         n_varianti = len(varianti) if varianti else 0
         
-        # Layout NUOVO: foto centrata + descrizione sotto
+        # Layout COMPATTO: foto + descrizione ridotti per più prodotti/pagina
         pad = 15
-        top_section = 100       # Titolo + logo
-        img_h = 320             # Altezza immagine
-        desc_h = 120            # Spazio descrizione (aumentato per staccare da tabella)
-        img_section = img_h + desc_h  # Totale area centrale
+        top_section = 80        # Titolo + logo (ridotto)
+        img_h = 260             # Altezza immagine (ridotta da 320)
+        desc_h = 70             # Spazio descrizione (ridotto da 120)
+        img_section = img_h + desc_h  # Totale area centrale = 330 (era 440)
         table_header = header_h
         table_rows = n_varianti * row_h
         
@@ -1329,13 +1332,15 @@ class BoxGenerator:
         img = Image.new("RGB", (W, H), BG)
         draw = ImageDraw.Draw(img)
         
-        # Font GRANDI
+        # Font GRANDI (quelli della tabella scalano con row_scale)
+        # I font del titolo e descrizione restano fissi per mantenere leggibilità
+        table_font_scale = row_scale  # Scala font tabella quando serve compressione
         try:
-            f_title = ImageFont.truetype(self.font_paths['bold'], 44)       # Titolo 44pt
-            f_desc = ImageFont.truetype(self.font_paths['italic'], 28)      # Descrizione
-            f_th = ImageFont.truetype(self.font_paths['bold'], 30)          # Header tabella 30pt
-            f_td = ImageFont.truetype(self.font_paths['regular'], 30)       # Celle
-            f_td_bold = ImageFont.truetype(self.font_paths['bold'], 36)     # Codice GRASSETTO 36pt
+            f_title = ImageFont.truetype(self.font_paths['bold'], 44)       # Titolo 44pt (fisso)
+            f_desc = ImageFont.truetype(self.font_paths['italic'], 28)      # Descrizione (fissa)
+            f_th = ImageFont.truetype(self.font_paths['bold'], int(30 * table_font_scale))          # Header tabella
+            f_td = ImageFont.truetype(self.font_paths['regular'], int(30 * table_font_scale))       # Celle
+            f_td_bold = ImageFont.truetype(self.font_paths['bold'], int(36 * table_font_scale))     # Codice GRASSETTO
         except:
             f_title = self.fonts.get('corp_title', self.fonts['title'])
             f_desc = self.fonts.get('corp_desc', self.fonts['desc'])
@@ -1415,17 +1420,17 @@ class BoxGenerator:
             py = img_y + offset_y * 3
             img.paste(prod, (px, py), prod)
         
-        # Descrizione SOTTO la foto (centrata)
+        # Descrizione SOTTO la foto (centrata, compatta)
         desc = (prodotto.get("descrizione") or "").strip()
         if desc:
-            desc_y = img_y + img_h + 3
-            lines = self._wrap_text(draw, desc, f_desc, W - pad * 4)[:3]
+            desc_y = img_y + img_h + 2
+            lines = self._wrap_text(draw, desc, f_desc, W - pad * 4)[:2]  # Max 2 righe
             for line in lines:
                 # Centra ogni riga
                 line_bbox = draw.textbbox((0, 0), line, font=f_desc)
                 line_w = line_bbox[2] - line_bbox[0]
                 draw.text(((W - line_w) // 2, desc_y), line, font=f_desc, fill=TEXT_MAIN)
-                desc_y += 32
+                desc_y += 28  # Interlinea ridotta
         
         # ==========================================
         # 3. TABELLA (bordo a bordo)
@@ -1664,9 +1669,17 @@ class BoxGenerator:
         cache_str = json.dumps(cache_data, sort_keys=True)
         return hashlib.md5(cache_str.encode()).hexdigest()
 
-    def generate(self, prodotto, varianti, template='corporate', use_cache=True):
-        """Genera box con template specificato, usando cache se disponibile"""
+    def generate(self, prodotto, varianti, template='corporate', use_cache=True, row_scale=1.0):
+        """
+        Genera box con template specificato, usando cache se disponibile.
+        row_scale: fattore di scala (0.7-1.0) per comprimere le righe varianti
+                   riducendo il font invece di scalare tutta l'immagine.
+        """
         prod_id = prodotto.get('id') if hasattr(prodotto, 'get') else prodotto['id'] if 'id' in prodotto.keys() else '?'
+
+        # Non usare cache per box compressi (row_scale != 1.0)
+        if row_scale != 1.0:
+            use_cache = False
 
         if use_cache:
             try:
@@ -1687,7 +1700,7 @@ class BoxGenerator:
         if template == 'fullhd':
             box_img = self.generate_fullhd(prodotto, varianti)
         else:
-            box_img = self.generate_corporate(prodotto, varianti)
+            box_img = self.generate_corporate(prodotto, varianti, row_scale=row_scale)
 
         # Salva in cache (JPEG per dimensioni ridotte e caricamento veloce)
         if use_cache and box_img:
@@ -3284,20 +3297,31 @@ def api_reset_db():
 # PREVIEW CATALOGO & PDF GENERATION (v4.0)
 # ============================================
 
-def calcola_altezza_box(num_varianti):
+def calcola_altezza_box(num_varianti, row_scale=1.0, col_width=1160):
     """
     Calcola altezza box in pixel basata sul numero di varianti.
-    Layout corporate: header + righe varianti + descrizione + strip
-    Valori calibrati per 4-6 prodotti/pagina.
-    """
-    TOP_SECTION = 150      # Titolo + logo
-    IMG_SECTION = 450      # Immagine + descrizione
-    HEADER_ROW = 50        # Header tabella
-    VAR_ROW = 35           # Riga per variante
-    STRIP = 15             # Striscia verde in basso
-    PADDING = 40           # Margini interni
+    DEVE essere allineato con BoxGenerator.generate_corporate!
 
-    return TOP_SECTION + IMG_SECTION + HEADER_ROW + (num_varianti * VAR_ROW) + STRIP + PADDING
+    row_scale: fattore di scala (0.7-1.0) per le righe della tabella varianti.
+    col_width: larghezza colonna target (il box 1080px viene scalato a questa larghezza)
+    """
+    # Valori IDENTICI a generate_corporate() - COMPATTO
+    BOX_WIDTH = 1080       # Larghezza box generato
+    TOP_SECTION = 80       # Titolo + logo (ridotto)
+    IMG_H = 260            # Altezza immagine (ridotta)
+    DESC_H = 70            # Spazio descrizione (ridotto)
+    IMG_SECTION = IMG_H + DESC_H  # = 330 (era 440)
+    HEADER_ROW = int(50 * row_scale)   # Header tabella (scalato)
+    VAR_ROW = int(50 * row_scale)      # Riga per variante (scalata)
+    STRIP = 14             # Striscia verde in basso (fisso)
+
+    # Altezza del box generato (a 1080px)
+    box_h = TOP_SECTION + IMG_SECTION + HEADER_ROW + (num_varianti * VAR_ROW) + STRIP
+
+    # Il box viene poi scalato per adattarsi alla colonna (1160px)
+    # Quindi l'altezza finale è proporzionalmente maggiore
+    scale_factor = col_width / BOX_WIDTH
+    return int(box_h * scale_factor)
 
 
 def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_top=60, row_gap=15):
@@ -3324,7 +3348,7 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
     prod_heights = []
     for prod in prodotti:
         num_var = var_counts.get(prod['id'], 1) or 1
-        box_h = calcola_altezza_box(num_var)
+        box_h = calcola_altezza_box(num_var, col_width=col_width)
         prod_heights.append((prod, box_h, num_var))
 
     pages = []
@@ -3433,23 +3457,23 @@ def impagina_dinamico(prodotti, conn, page_height=3400, col_width=1160, margin_t
             space_available = content_space - total_h - gaps_needed
 
             if space_available >= 0:
-                # C'è spazio - distribuisci uniformemente TRA gli spazi (incluso sopra/sotto)
-                # n box = n+1 spazi (sopra primo, tra ogni coppia, sotto ultimo)
-                num_gaps = len(col_prods) + 1
-                extra_per_gap = space_available // num_gaps
-
-                y = margin_top + extra_per_gap  # Spazio extra sopra il primo
+                # C'è spazio - i box partono SEMPRE dall'alto
+                # Lo spazio extra resta in basso (layout catalogo professionale)
+                y = margin_top
                 for idx, p in enumerate(col_prods):
                     p['_y'] = y
-                    y += p['_h'] + row_gap + extra_per_gap
+                    y += p['_h'] + row_gap
             else:
-                # Sfora - comprimi proporzionalmente (min 85% dell'altezza originale)
-                # 85% mantiene leggibilità anche per box con molte varianti
+                # Sfora - comprimi SOLO le righe varianti (non tutto il box!)
+                # Riduci il font invece di scalare l'immagine in larghezza
+                # Minimo 70% per mantenere leggibilità
                 overflow = -space_available
-                scale = max(0.85, 1 - (overflow / total_h))
+                scale = max(0.70, 1 - (overflow / total_h))
                 y = margin_top
                 for p in col_prods:
-                    new_h = int(p['_h'] * scale)
+                    # Ricalcola altezza con la nuova scala per le righe
+                    p['_row_scale'] = scale
+                    new_h = calcola_altezza_box(p.get('_num_var', 1), row_scale=scale, col_width=col_width)
                     p['_y'] = y
                     p['_h'] = new_h
                     y += new_h + row_gap
@@ -3601,10 +3625,18 @@ def api_catalog_page_dynamic(page_num):
         varianti = varianti_map.get(prod['id'], [])
 
         if varianti:
-            box_img = box_generator.generate(prod, varianti, template)
+            # row_scale riduce font/altezza righe, NON la larghezza!
+            row_scale = prod.get('_row_scale', 1.0)
+            box_img = box_generator.generate(prod, varianti, template, row_scale=row_scale)
 
-            # Ridimensiona per colonna
-            box_scaled = box_generator._contain(box_img, col_w, prod.get('_h', 1600))
+            # Ridimensiona SOLO per la larghezza della colonna, mantieni altezza naturale
+            # (l'altezza è già gestita da row_scale nel generatore)
+            if box_img:
+                # Scala solo per larghezza, l'altezza segue proporzionalmente
+                orig_w, orig_h = box_img.size
+                new_w = col_w
+                new_h = int(orig_h * (col_w / orig_w))
+                box_scaled = box_img.resize((new_w, new_h), Image.LANCZOS)
 
             # Posiziona
             col = prod.get('_col', 0)
@@ -3786,10 +3818,13 @@ def api_catalog_page_preview(page_num):
 def api_generate_catalog_pdf():
     """
     Genera il PDF completo del catalogo con impaginazione DINAMICA.
+    Parametri opzionali:
+    - include_bleed: 1 (default) per includere margini di taglio, 0 per PDF pulito
     """
     data = request.json or {}
     categoria = data.get('categoria', 'default')
     template = data.get('template', 'corporate')
+    include_bleed = data.get('include_bleed', 1) == 1  # Default: con bleed
 
     conn = get_db()
     c = conn.cursor()
@@ -3837,11 +3872,11 @@ def api_generate_catalog_pdf():
     else:
         varianti_map = {}
 
-    # Dimensioni pagina A4 con BLEED per stampa professionale @ 300dpi
-    # A4 = 210x297mm, con bleed 3mm per lato = 216x303mm
-    BLEED = 35  # 3mm @ 300dpi
-    PAGE_W = 2480 + (BLEED * 2)  # 2550px totale
-    PAGE_H = 3508 + (BLEED * 2)  # 3578px totale
+    # Dimensioni pagina A4 @ 300dpi
+    # A4 = 210x297mm, con bleed opzionale 3mm per lato = 216x303mm
+    BLEED = 35 if include_bleed else 0  # 3mm @ 300dpi (o 0 per PDF pulito)
+    PAGE_W = 2480 + (BLEED * 2)  # 2550px con bleed, 2480px senza
+    PAGE_H = 3508 + (BLEED * 2)  # 3578px con bleed, 3508px senza
 
     # Margini di sicurezza: 8mm dal bordo di TAGLIO (non dal bleed)
     MARGIN_SAFE = 94  # ~8mm @ 300dpi
@@ -3873,26 +3908,27 @@ def api_generate_catalog_pdf():
         page_img = Image.new('RGB', (PAGE_W, PAGE_H), (255, 255, 255))
         draw = ImageDraw.Draw(page_img)
 
-        # === CROCINI DI TAGLIO (crop marks) ===
-        CROP_LEN = 30  # Lunghezza crocini
-        CROP_OFFSET = 10  # Distanza dal taglio
-        crop_color = (0, 0, 0)
+        # === CROCINI DI TAGLIO (crop marks) - solo se include_bleed ===
+        if include_bleed:
+            CROP_LEN = 30  # Lunghezza crocini
+            CROP_OFFSET = 10  # Distanza dal taglio
+            crop_color = (0, 0, 0)
 
-        # Angolo top-left
-        draw.line([BLEED - CROP_OFFSET - CROP_LEN, BLEED, BLEED - CROP_OFFSET, BLEED], fill=crop_color, width=1)
-        draw.line([BLEED, BLEED - CROP_OFFSET - CROP_LEN, BLEED, BLEED - CROP_OFFSET], fill=crop_color, width=1)
+            # Angolo top-left
+            draw.line([BLEED - CROP_OFFSET - CROP_LEN, BLEED, BLEED - CROP_OFFSET, BLEED], fill=crop_color, width=1)
+            draw.line([BLEED, BLEED - CROP_OFFSET - CROP_LEN, BLEED, BLEED - CROP_OFFSET], fill=crop_color, width=1)
 
-        # Angolo top-right
-        draw.line([PAGE_W - BLEED + CROP_OFFSET, BLEED, PAGE_W - BLEED + CROP_OFFSET + CROP_LEN, BLEED], fill=crop_color, width=1)
-        draw.line([PAGE_W - BLEED, BLEED - CROP_OFFSET - CROP_LEN, PAGE_W - BLEED, BLEED - CROP_OFFSET], fill=crop_color, width=1)
+            # Angolo top-right
+            draw.line([PAGE_W - BLEED + CROP_OFFSET, BLEED, PAGE_W - BLEED + CROP_OFFSET + CROP_LEN, BLEED], fill=crop_color, width=1)
+            draw.line([PAGE_W - BLEED, BLEED - CROP_OFFSET - CROP_LEN, PAGE_W - BLEED, BLEED - CROP_OFFSET], fill=crop_color, width=1)
 
-        # Angolo bottom-left
-        draw.line([BLEED - CROP_OFFSET - CROP_LEN, PAGE_H - BLEED, BLEED - CROP_OFFSET, PAGE_H - BLEED], fill=crop_color, width=1)
-        draw.line([BLEED, PAGE_H - BLEED + CROP_OFFSET, BLEED, PAGE_H - BLEED + CROP_OFFSET + CROP_LEN], fill=crop_color, width=1)
+            # Angolo bottom-left
+            draw.line([BLEED - CROP_OFFSET - CROP_LEN, PAGE_H - BLEED, BLEED - CROP_OFFSET, PAGE_H - BLEED], fill=crop_color, width=1)
+            draw.line([BLEED, PAGE_H - BLEED + CROP_OFFSET, BLEED, PAGE_H - BLEED + CROP_OFFSET + CROP_LEN], fill=crop_color, width=1)
 
-        # Angolo bottom-right
-        draw.line([PAGE_W - BLEED + CROP_OFFSET, PAGE_H - BLEED, PAGE_W - BLEED + CROP_OFFSET + CROP_LEN, PAGE_H - BLEED], fill=crop_color, width=1)
-        draw.line([PAGE_W - BLEED, PAGE_H - BLEED + CROP_OFFSET, PAGE_W - BLEED, PAGE_H - BLEED + CROP_OFFSET + CROP_LEN], fill=crop_color, width=1)
+            # Angolo bottom-right
+            draw.line([PAGE_W - BLEED + CROP_OFFSET, PAGE_H - BLEED, PAGE_W - BLEED + CROP_OFFSET + CROP_LEN, PAGE_H - BLEED], fill=crop_color, width=1)
+            draw.line([PAGE_W - BLEED, PAGE_H - BLEED + CROP_OFFSET, PAGE_W - BLEED, PAGE_H - BLEED + CROP_OFFSET + CROP_LEN], fill=crop_color, width=1)
 
         # === HEADER VERDE (si estende nel bleed) ===
         header_h = 80 + BLEED  # Include bleed sopra
@@ -3929,16 +3965,28 @@ def api_generate_catalog_pdf():
             if varianti:
                 # Usa fullhd se doppia_colonna attivo
                 prod_template = 'fullhd' if prod.get('doppia_colonna') == 1 else template
-                box_img = box_generator.generate(prod, varianti, prod_template)
+                # row_scale riduce font/altezza righe, NON la larghezza!
+                row_scale = prod.get('_row_scale', 1.0)
+                box_img = box_generator.generate(prod, varianti, prod_template, row_scale=row_scale)
 
                 # Se doppia colonna, usa tutta la larghezza
                 if prod.get('doppia_colonna') == 1:
-                    box_scaled = box_generator._contain(box_img, col_w * 2 + COL_GAP, prod.get('_h', 1200))
+                    target_w = col_w * 2 + COL_GAP
                     x = MARGIN
                 else:
-                    box_scaled = box_generator._contain(box_img, col_w, prod.get('_h', 1600))
+                    target_w = col_w
                     col = prod.get('_col', 0)
                     x = MARGIN + col * (col_w + COL_GAP)
+
+                # Scala SOLO per la larghezza della colonna, mantieni proporzioni
+                # (l'altezza è già gestita da row_scale nel generatore)
+                if box_img:
+                    orig_w, orig_h = box_img.size
+                    new_w = target_w
+                    new_h = int(orig_h * (target_w / orig_w))
+                    box_scaled = box_img.resize((new_w, new_h), Image.LANCZOS)
+                else:
+                    box_scaled = None
 
                 # Y: aggiungi offset bleed (le coordinate da impagina_dinamico non lo includono)
                 y = prod.get('_y', MARGIN_SAFE) + BLEED
@@ -4066,17 +4114,26 @@ def api_export_indesign():
                 if not varianti:
                     continue
 
-                # Genera box PNG
+                # Genera box PNG - row_scale riduce font/altezza righe, NON la larghezza!
                 prod_template = 'fullhd' if prod.get('doppia_colonna') == 1 else template
-                box_img = box_generator.generate(prod, varianti, prod_template)
+                row_scale = prod.get('_row_scale', 1.0)
+                box_img = box_generator.generate(prod, varianti, prod_template, row_scale=row_scale)
 
-                # Ridimensiona per la colonna
+                # Ridimensiona SOLO per la larghezza della colonna, mantieni proporzioni
                 if prod.get('doppia_colonna') == 1:
                     target_w = col_w * 2 + COL_GAP
                 else:
                     target_w = col_w
-                target_h = prod.get('_h', 1200)
-                box_scaled = box_generator._contain(box_img, target_w, target_h)
+
+                # Scala per larghezza, l'altezza segue proporzionalmente
+                # (l'altezza è già gestita da row_scale nel generatore)
+                if box_img:
+                    orig_w, orig_h = box_img.size
+                    new_w = target_w
+                    new_h = int(orig_h * (target_w / orig_w))
+                    box_scaled = box_img.resize((new_w, new_h), Image.LANCZOS)
+                else:
+                    box_scaled = None
 
                 # Calcola posizione X
                 col = prod.get('_col', 0)
